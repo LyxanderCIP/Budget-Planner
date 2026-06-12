@@ -1,0 +1,359 @@
+# -----------------------------------------------------------------------------
+#                         PROFESSIONAL BUDGET MANAGER (CLI APP) by Lyxander
+# -----------------------------------------------------------------------------
+# This is a persistent, multi-user budget tracking system written in Python.
+#
+# FEATURES:
+#   - User accounts stored as JSON files (persistent storage) [Although this doesn't appear to work in the CodeInPlace IDE]
+#   - Monthly income tracking
+#   - Multi-category budgeting system
+#   - Transaction history logging
+#   - Budget editing capabilities (rename, adjust, delete)
+#   - Transaction removal with automatic rollback
+#   - Undo system (reverts last action)
+#   - Smart budgeting (50/30/20 rule generator)
+#   - Budget warnings (75% / 90% thresholds)
+#   - Monthly reset system (auto-rollover per month)
+#   - Input validation with retry loops (no forced exits)
+#
+# DESIGN NOTES:
+#   - Uses OOP design (BudgetApp class) to encapsulate state and behaviour
+#   - Stores all persistent data in JSON files per user
+#   - Avoids global variables for better scalability and maintainability
+# -----------------------------------------------------------------------------
+
+# Libraries that are used in the program
+import json
+import os
+import copy
+from datetime import datetime
+
+# CURRENCY CONFIGURATION
+# Supports multiple currencies via simple dictionary mapping - this avoids hardcoding symbols throughout the program.
+CURRENCIES = {
+    "1": {"code": "ZAR", "symbol": "R", "name": "Rand"},
+    "2": {"code": "USD", "symbol": "$", "name": "Dollar"},
+    "3": {"code": "EUR", "symbol": "€", "name": "Euro"},
+    "4": {"code": "GBP", "symbol": "£", "name": "Pound"}
+}
+
+# MAIN APPLICATION CLASS
+# All program logic is encapsulated in this class.
+# Each instance represents a single user session.
+class BudgetApp:
+
+    def __init__(self, username):
+        """
+        Initialises the application state for a specific user.
+
+        Loads existing data if available, otherwise it creates a new account.
+        Also initialises undo history tracking.
+        """
+        self.username = username
+        self.file = f"{username}.json"
+        self.data = self.load()
+        self.last_state = None  # used for undo functionality
+
+# DATA PERSISTENCE FUNCTION
+    def load(self):
+        # Loads user data from disk if it exists. Otherwise it creates a new account structure.
+        if os.path.exists(self.file):
+            with open(self.file, "r") as f:
+                print(f"\nWelcome back, {self.username}!")
+                return json.load(f)
+
+        print("\nNew user setup detected.")
+
+        income = self.get_float("Enter your monthly income: ")
+        currency = self.choose_currency()
+
+        # Base structure for all new accounts
+        data = {
+            "income": income,
+            "available": income,
+            "currency": currency,
+            "budgets": {},
+            "transactions": [],
+            "month": datetime.now().month
+        }
+
+        self.save_data(data)
+        return data
+
+    def save(self):
+        # Writes current in-memory data back to JSON file.
+        with open(self.file, "w") as f:
+            json.dump(self.data, f, indent=4)
+
+    def save_data(self, data):
+        # Helper used only during initial account creation.
+        with open(self.file, "w") as f:
+            json.dump(data, f, indent=4)
+
+    # INPUT VALIDATION FUNCTION
+    def get_float(self, prompt):
+        """
+        Safely retrieves a numeric input from the user.
+        Will re-prompts until valid input is provided which prevents crashes from invalid user input.
+        """
+        while True:
+            try:
+                val = float(input(prompt))
+                if val < 0:
+                    print("Value must be positive.")
+                    continue
+                return val
+            except ValueError:
+                print("Invalid input. Please enter a number.")
+
+    def choose_currency(self):
+        # Allows user to select preferred currency.
+        print("\nSelect currency:")
+        for k, v in CURRENCIES.items():
+            print(f"{k}. {v['name']} ({v['symbol']})")
+
+        return CURRENCIES.get(input("Choice: "), CURRENCIES["1"])
+
+    # UNDO SYSTEM FUNCTIONS
+    def backup(self):
+        """
+        Stores a deep copy of current state before modification.
+        Enables for the undo functionality.
+        """
+        self.last_state = copy.deepcopy(self.data)
+
+    def undo(self):
+        # Restores previous state if available.
+        if self.last_state:
+            self.data = self.last_state
+            self.save()
+            print("Last action undone.")
+        else:
+            print("Nothing to undo.")
+
+    # MONTHLY RESET SYSTEM FUNCTION
+    def check_month(self):
+        # Automatically resets budgets at the start of a new month. This simulates real-world budgeting cycles.
+        current = datetime.now().month
+        if self.data.get("month") != current:
+            print("\nNew month detected. Resetting budget cycle.")
+
+            self.data["available"] = self.data["income"]
+            self.data["budgets"] = {}
+            self.data["transactions"] = []
+            self.data["month"] = current
+
+            self.save()
+
+    # BUDGET MANAGEMENT FUNCTION
+    def add_budget(self):
+        # Creates a new budget category.
+        self.backup()
+
+        name = input("Budget name: ").strip()
+
+        if name in self.data["budgets"]:
+            print("Budget already exists.")
+            return
+
+        amount = self.get_float("Budget amount: ")
+
+        if amount > self.data["available"]:
+            print("Insufficient funds.")
+            return
+
+        self.data["budgets"][name] = {
+            "budgeted": amount,
+            "spent": 0
+        }
+
+        self.data["available"] -= amount
+        self.save()
+
+    def edit_budget(self):
+        """
+        Allows user to:
+        - Rename a budget
+        - Adjust budget amount
+        - Delete budget entirely
+        """
+        name = input("Budget to edit: ").strip()
+
+        if name not in self.data["budgets"]:
+            print("Budget not found.")
+            return
+
+        print("1 Rename  |  2 Change amount  |  3 Delete")
+        choice = input("> ")
+
+        if choice == "1":
+            new_name = input("New name: ")
+            self.data["budgets"][new_name] = self.data["budgets"].pop(name)
+
+        elif choice == "2":
+            new_amt = self.get_float("New amount: ")
+
+            old_amt = self.data["budgets"][name]["budgeted"]
+            diff = new_amt - old_amt
+
+            if self.data["available"] - diff < 0:
+                print("Not enough available funds.")
+                return
+
+            self.data["budgets"][name]["budgeted"] = new_amt
+            self.data["available"] -= diff
+
+        elif choice == "3":
+            refund = self.data["budgets"][name]["budgeted"]
+            self.data["available"] += refund
+            del self.data["budgets"][name]
+
+        self.save()
+
+    # SPENDING SYSTEM FUNCTION
+    def spend(self):
+        # Records spending with validation and retry loops.
+        self.backup()
+        # Validate category selection from user.
+        while True:
+            name = input("Category (or 'cancel'): ")
+            if name == "cancel":
+                return
+            if name in self.data["budgets"]:
+                break
+            print("Invalid category.")
+        # Validate amount against remaining budget amount.
+        while True:
+            amount = self.get_float("Amount: ")
+            budget = self.data["budgets"][name]
+
+            remaining = budget["budgeted"] - budget["spent"]
+
+            if amount > remaining:
+                print("Over budget. Try a smaller amount.")
+                continue
+            break
+        # Apply the transaction
+        budget["spent"] += amount
+
+        self.data["transactions"].append({
+            "category": name,
+            "amount": amount,
+            "time": str(datetime.now())
+        })
+
+        self.save()
+
+    # TRANSACTION SYSTEM FUNCTION
+    def remove_transaction(self):
+        # Removes a transaction and reverses its effect on the budget. This ensures for financial consistency.
+        if not self.data["transactions"]:
+            print("No transactions.")
+            return
+
+        for i, t in enumerate(self.data["transactions"]):
+            print(f"{i+1}. {t['category']} - {t['amount']}")
+
+        try:
+            i = int(input("Select transaction #: ")) - 1
+            t = self.data["transactions"].pop(i)
+
+            self.data["budgets"][t["category"]]["spent"] -= t["amount"]
+            self.save()
+
+        except:
+            print("Invalid selection.")
+
+    # OTHER SMART FEATURES FUNCTIONS
+    def smart_setup(self):
+        # Displays a recommended 50/30/20 budget breakdown. DOES NOT modify existing budgets and aims to be purely informational.
+        income = self.data["income"]
+        c = self.data["currency"]["symbol"]
+        needs = income * 0.5
+        wants = income * 0.3
+        savings = income * 0.2
+
+        print("\n" + "=" * 50)
+        print("SMART BUDGET RECOMMENDATION (50/30/20 RULE)")
+        print("=" * 50)
+        print(f"Needs   (50%): {c}{needs:.2f}")
+        print(f"Wants   (30%): {c}{wants:.2f}")
+        print(f"Savings (20%): {c}{savings:.2f}")
+        print("=" * 50)
+        print("This is only a suggestion and does NOT modify your budget.")
+
+    # DISPLAY SYSTEM FUNCTION
+    def summary(self):
+        # Displays full budget breakdown with detailed stats.
+        c = self.data["currency"]["symbol"]
+        print("\n" + "=" * 70)
+        print(f"{self.username}'s Budget Overview")
+        print("=" * 70)
+        print(f"Income:     {c}{self.data['income']:.2f}")
+        print(f"Available:  {c}{self.data['available']:.2f}")
+        print("-" * 70)
+        print(f"{'Category':15}{'Budgeted':>12}{'Spent':>12}{'Remaining':>12}{'Used %':>10}")
+        print("-" * 70)
+        
+        for name, b in self.data["budgets"].items():
+            budgeted = b["budgeted"]
+            spent = b["spent"]
+            remaining = budgeted - spent
+            percent = (spent / budgeted) * 100 if budgeted else 0
+            warning = ""
+            
+            if percent >= 90:
+                warning = " !CRIT"
+            elif percent >= 75:
+                warning = " !WARN"
+
+            print(
+                f"{name:15}"
+                f"{c}{budgeted:10.2f}"
+                f"{c}{spent:10.2f}"
+                f"{c}{remaining:10.2f}"
+                f"{percent:9.1f}%{warning}"
+            )
+        print("-" * 70)
+
+    # MAIN MENU LOOP FUNCTION
+    def menu(self):
+        # Main program loop.
+        while True:
+            self.check_month()
+            self.summary()
+
+            print("\nMENU")
+            print("1. Add Budget")
+            print("2. Spend Money")
+            print("3. Edit Budget")
+            print("4. View Transactions")
+            print("5. Remove Transaction")
+            print("6. Undo Last Action")
+            print("7. Smart Budget Setup")
+            print("8. Exit")
+
+            choice = input("> ")
+
+            if choice == "1":
+                self.add_budget()
+            elif choice == "2":
+                self.spend()
+            elif choice == "3":
+                self.edit_budget()
+            elif choice == "4":
+                print(self.data["transactions"])
+            elif choice == "5":
+                self.remove_transaction()
+            elif choice == "6":
+                self.undo()
+            elif choice == "7":
+                self.smart_setup()
+            elif choice == "8":
+                break
+
+
+# PROGRAM ENTRY POINT
+username = input("Enter username: ")
+app = BudgetApp(username)
+app.menu()
